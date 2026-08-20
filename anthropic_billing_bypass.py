@@ -11,6 +11,17 @@ ports its bypass behaviors to Python.
 
 Version history
 ---------------
+- 1.7.1 (2026-08-20): Fix HTTP 400 ``system.1.cache_control.ttl: a ttl='1h'
+  cache_control block must not come after a ttl='5m' cache_control block``.
+  Hermes now marks the last entry of the ``tools`` array when it talks
+  directly to api.anthropic.com (``prompt_caching.build_prompt_cache_plan``
+  tool-cache layout), using ``prompt_caching.cache_ttl`` — ``5m`` by default.
+  Anthropic validates TTL ordering across ``tools`` -> ``system`` ->
+  ``messages``, so that 5m tool marker made the identity entry's
+  unconditional ``ttl="1h"`` (added in 1.6.0) illegal and failed every
+  request.  The identity marker's TTL now adapts: ``1h`` when nothing
+  earlier pins a shorter TTL, plain 5m ephemeral when the tools array
+  already carries one.
 - 1.7.0 (2026-08-18): Community PR integration sweep.  Fingerprint re-synced
   to upstream's current ``ccVersion`` 2.1.217 (was pinned at 2.1.112 while
   the real CLI shipped 2.1.234): system identity reverted to upstream's
@@ -112,7 +123,7 @@ References
 
 from __future__ import annotations
 
-__version__ = "1.7.0"
+__version__ = "1.7.1"
 
 import hashlib
 import inspect
@@ -1032,6 +1043,42 @@ def _prepend_to_first_user_message(
 
 
 # ---------------------------------------------------------------------------
+# Identity cache_control TTL
+# ---------------------------------------------------------------------------
+
+
+def _identity_cache_control(api_kwargs: Dict[str, Any]) -> Dict[str, str]:
+    """Pick the cache_control marker for the injected identity entry.
+
+    Claude Code caches its identity block for an hour, so ``ttl="1h"`` is the
+    faithful fingerprint.  But Anthropic validates TTL ordering across the
+    whole request: blocks are processed ``tools`` -> ``system`` -> ``messages``
+    and a ``1h`` block may never follow a ``5m`` one.  Hermes marks the last
+    entry of the ``tools`` array when talking directly to api.anthropic.com
+    (``prompt_caching.build_prompt_cache_plan``), using the TTL from
+    ``prompt_caching.cache_ttl`` — ``5m`` by default.  That 5m tool marker sits
+    ahead of our system entry, so an unconditional ``1h`` here fails the whole
+    request with::
+
+        system.1.cache_control.ttl: a ttl='1h' cache_control block must not
+        come after a ttl='5m' cache_control block.
+
+    So: keep ``1h`` when nothing earlier pins a shorter TTL, and fall back to
+    the plain 5m marker when it does.  Only ``tools`` can precede the identity
+    entry — the billing header occupies system[0] and carries no marker.
+    """
+    tools = api_kwargs.get("tools")
+    if isinstance(tools, list):
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            marker = tool.get("cache_control")
+            if isinstance(marker, dict) and marker.get("ttl") != "1h":
+                return {"type": "ephemeral"}
+    return {"type": "ephemeral", "ttl": "1h"}
+
+
+# ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
 
@@ -1086,6 +1133,7 @@ def apply_claude_code_bypass(api_kwargs: Dict[str, Any], version: str) -> None:
     kept: List[Any] = []
     moved_texts: List[str] = []
     identity_seen = False
+    identity_cache_control = _identity_cache_control(api_kwargs)
 
     for entry in system:
         if not isinstance(entry, dict):
@@ -1111,7 +1159,7 @@ def apply_claude_code_bypass(api_kwargs: Dict[str, Any], version: str) -> None:
             kept.append({
                 "type": "text",
                 "text": _SYSTEM_IDENTITY,
-                "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                "cache_control": identity_cache_control,
             })
             if rest:
                 moved_texts.append(rest)
@@ -1123,7 +1171,7 @@ def apply_claude_code_bypass(api_kwargs: Dict[str, Any], version: str) -> None:
         kept.insert(0, {
             "type": "text",
             "text": _SYSTEM_IDENTITY,
-            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+            "cache_control": identity_cache_control,
         })
 
     api_kwargs["system"] = [billing_entry] + kept

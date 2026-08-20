@@ -811,6 +811,52 @@ def test_bypass_injects_cache_control_on_identity(basic_api_kwargs):
     assert identity_entry["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
 
+def test_identity_ttl_downgrades_behind_a_5m_tool_marker(basic_api_kwargs):
+    """A 5m marker in tools[] forbids a later 1h block (tools precede system)."""
+    basic_api_kwargs["tools"] = [
+        {
+            "name": "Bash",
+            "description": "run",
+            "input_schema": {"type": "object"},
+            "cache_control": {"type": "ephemeral"},
+        },
+    ]
+
+    apply_claude_code_bypass(basic_api_kwargs, "2.1.217")
+
+    identity_entry = basic_api_kwargs["system"][1]
+    assert identity_entry["cache_control"] == {"type": "ephemeral"}
+
+
+def test_identity_keeps_1h_behind_a_1h_tool_marker(basic_api_kwargs):
+    """A 1h tool marker leaves the faithful 1h identity marker in place."""
+    basic_api_kwargs["tools"] = [
+        {
+            "name": "Bash",
+            "description": "run",
+            "input_schema": {"type": "object"},
+            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+        },
+    ]
+
+    apply_claude_code_bypass(basic_api_kwargs, "2.1.217")
+
+    identity_entry = basic_api_kwargs["system"][1]
+    assert identity_entry["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+def test_identity_keeps_1h_when_tools_carry_no_marker(basic_api_kwargs):
+    """Unmarked tools cannot constrain the identity entry's TTL."""
+    basic_api_kwargs["tools"] = [
+        {"name": "Bash", "description": "run", "input_schema": {"type": "object"}},
+    ]
+
+    apply_claude_code_bypass(basic_api_kwargs, "2.1.217")
+
+    identity_entry = basic_api_kwargs["system"][1]
+    assert identity_entry["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
 def test_bypass_injects_context_management_via_extra_body(basic_api_kwargs):
     """context_management should be injected via extra_body when thinking is active."""
     basic_api_kwargs["thinking"] = {"type": "adaptive"}
