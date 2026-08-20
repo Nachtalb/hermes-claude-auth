@@ -1,21 +1,26 @@
 #!/bin/sh
-# post-merge hook — re-install the hermes-claude-auth sitecustomize loader
-# after every `hermes update` (which runs `git merge --ff-only` + `uv pip
-# install`).  The loader lives in the venv's site-packages and is NOT part
-# of the hermes-agent repo, so a plain `git pull` would leave it untouched —
-# but `uv pip install -e .` can recreate the venv and wipe it.  This hook
-# restores it from a stable location outside the git checkout.
+# post-merge / post-checkout hook — re-install the hermes-claude-auth loader
+# after every `hermes update` (which runs `git pull` + `uv pip install`).
 #
-# Idempotent and never fatal: any failure is logged to stderr and ignored so
-# it can never break the update itself.
+# The loader (.pth shim + bootstrap module) lives in the venv's site-packages
+# and is NOT part of the hermes-agent repo, so a plain `git pull` leaves it
+# alone — but `uv pip install -e .` can recreate the venv and wipe it.
+#
+# Installed OUTSIDE the repo, at $HERMES_ROOT/git-hooks/, and wired up with
+# `git config core.hooksPath`.  The default .git/hooks/ dir is inside the repo
+# and gets *stashed* by the update's `git stash` step, so hooks placed there
+# don't fire at the right time.
+#
+# Idempotent and never fatal: any failure is logged to stderr and ignored so it
+# can never break the update itself.
 
 set -u
 
-# --- resolve the Hermes data root (patches dir holds the canonical loader) ---
+# ── Resolve the Hermes data root ─────────────────────────────────────────────
+# HERMES_HOME may point at a *profile* dir (.../hermes/profiles/<name>); the
+# scripts and patches live at the data root, two levels up.
 if [ -n "${HERMES_HOME:-}" ]; then
   HERMES_ROOT="$HERMES_HOME"
-  # HERMES_HOME may point at a *profile* dir (.../hermes/profiles/<name>);
-  # the patches live at the data root, two levels up.
   case "$(basename "$(dirname "$HERMES_HOME")")" in
     profiles) HERMES_ROOT="$(dirname "$(dirname "$HERMES_HOME")")" ;;
   esac
@@ -25,54 +30,38 @@ else
   HERMES_ROOT="$HOME/.hermes"
 fi
 
-SRC="$HERMES_ROOT/patches/sitecustomize.py"
-echo "[post-merge] HERMES_ROOT resolved to: $HERMES_ROOT" >&2
+HOOK_NAME="$(basename "$0")"
 
-# --- resolve the venv that Hermes actually uses -------------------------------
-# With core.hooksPath pointing outside the repo, $0 is no longer inside the
-# hermes-agent tree, so derive REPO_DIR from HERMES_HOME / known locations.
-if [ -n "${HERMES_HOME:-}" ]; then
-  case "$(basename "$(dirname "$HERMES_HOME")")" in
-    profiles) AGENT_DIR="$(dirname "$(dirname "$HERMES_HOME")")/hermes-agent" ;;
-    *) AGENT_DIR="$HERMES_HOME/hermes-agent" ;;
-  esac
-elif [ -n "${LOCALAPPDATA:-}" ]; then
-  AGENT_DIR="$LOCALAPPDATA/hermes/hermes-agent"
+# ── Layer 1a: restore the loader from the canonical copies ───────────────────
+RESTORE="$HERMES_ROOT/scripts/restore_loader.sh"
+if [ -f "$RESTORE" ]; then
+  out="$(sh "$RESTORE" 2>&1)"
+  [ -n "$out" ] && echo "[$HOOK_NAME] $out" >&2
 else
-  AGENT_DIR="$HOME/.hermes/hermes-agent"
+  # No deployed restore script: fall back to a full re-install from a clone.
+  # Checked in order; the first executable wins.  Set $HERMES_CLAUDE_AUTH_DIR
+  # if your clone lives somewhere other than ~/hermes-claude-auth.
+  for candidate in \
+      "${HERMES_CLAUDE_AUTH_DIR:-}/install.sh" \
+      "$HOME/hermes-claude-auth/install.sh" \
+      "/tmp/hermes-claude-auth/install.sh"; do
+    if [ -x "$candidate" ]; then
+      echo "[$HOOK_NAME] $RESTORE missing — re-running $candidate" >&2
+      "$candidate" --post-update >&2 2>&1 || \
+        echo "[$HOOK_NAME] installer failed — ignored" >&2
+      break
+    fi
+  done
 fi
 
-REPO_DIR="$AGENT_DIR"
-VENV_DIR=""
-for cand in "$REPO_DIR/venv" "$REPO_DIR/.venv"; do
-  if [ -d "$cand" ]; then
-    VENV_DIR="$cand"
-    break
-  fi
-done
-
-if [ ! -f "$SRC" ]; then
-  echo "[post-merge] hermes-claude-auth loader not found at $SRC — skipping" >&2
-  exit 0
-fi
-
-if [ -z "$VENV_DIR" ]; then
-  echo "[post-merge] no hermes venv found (looked in $REPO_DIR/venv, .venv) — skipping" >&2
-  exit 0
-fi
-
-DEST="$VENV_DIR/Lib/site-packages/sitecustomize.py"
-
-# Only overwrite if it is (or would be) the claude-auth loader.
-if [ -f "$DEST" ] && ! grep -q "hermes-claude-auth managed" "$DEST" 2>/dev/null; then
-  echo "[post-merge] $DEST is not the claude-auth loader — refusing to overwrite" >&2
-  exit 0
-fi
-
-if cp -f "$SRC" "$DEST" 2>/dev/null; then
-  echo "[post-merge] hermes-claude-auth loader restored to $DEST" >&2
-else
-  echo "[post-merge] failed to copy loader to $DEST — ignored" >&2
+# ── Layer 1b: chain to the repo-local hook, if any ───────────────────────────
+# Setting core.hooksPath makes git ignore .git/hooks/ entirely.  Other provider
+# patches (e.g. the Google Antigravity plugin) install their recovery hook
+# there, so run it too rather than silently disabling it.
+LOCAL_HOOK="$(git rev-parse --git-path "hooks/$HOOK_NAME" 2>/dev/null)"
+if [ -n "${LOCAL_HOOK:-}" ] && [ -x "$LOCAL_HOOK" ] && [ "$LOCAL_HOOK" != "$0" ]; then
+  "$LOCAL_HOOK" "$@" >&2 2>&1 || \
+    echo "[$HOOK_NAME] repo-local hook failed — ignored" >&2
 fi
 
 exit 0

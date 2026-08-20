@@ -14,6 +14,12 @@ MARKER="# hermes-claude-auth managed"
 BOOTSTRAP_NAME="_hermes_claude_auth_bootstrap.py"
 PTH_NAME="hermes_claude_auth.pth"
 
+# Update safeguards (see README "Surviving hermes update"). Both live outside
+# the hermes-agent repo so `hermes update`'s `git stash` can't reach them.
+HOOKS_DIR="$HERMES_HOME/git-hooks"
+SCRIPTS_DIR="$HERMES_HOME/scripts"
+RESTORE_SCRIPT="$SCRIPTS_DIR/restore_loader.sh"
+
 # ── Parse flags ─────────────────────────────────────────────────────
 POST_UPDATE=false
 CHECK_ONLY=false
@@ -71,22 +77,55 @@ if $CHECK_ONLY; then
         fi
     done
 
-    if [[ -f "$SITECUSTOMIZE" ]] && grep -q "$MARKER" "$SITECUSTOMIZE"; then
-        printf "${GREEN}[✓] sitecustomize hook present${RESET}\n"
+    # The loader is the .pth shim + bootstrap module pair. (Pre-PR#16 installs
+    # used a sitecustomize.py; it is no longer written, so checking for it here
+    # reported a permanent false failure on every current install.)
+    for name in "$PTH_NAME" "$BOOTSTRAP_NAME"; do
+        if [[ -f "$SITE_PACKAGES/$name" ]]; then
+            printf "${GREEN}[✓] %s${RESET}\n" "$SITE_PACKAGES/$name"
+        else
+            printf "${RED}[✗] MISSING: %s${RESET}\n" "$SITE_PACKAGES/$name"
+            ALL_OK=false
+        fi
+    done
+
+    # ── Update safeguards ───────────────────────────────────────────────
+    # Layer 0: canonical loader copies the recovery paths restore FROM.
+    for name in "$PTH_NAME" "$BOOTSTRAP_NAME"; do
+        if [[ ! -f "$PATCHES_DIR/$name" ]]; then
+            printf "${RED}[✗] MISSING canonical loader copy: %s${RESET}\n" "$PATCHES_DIR/$name"
+            ALL_OK=false
+        fi
+    done
+
+    # Layer 1: git hooks outside the repo, wired up via core.hooksPath.
+    CONFIGURED_HOOKS_PATH="$(git -C "$HERMES_AGENT_DIR" config --get core.hooksPath 2>/dev/null || true)"
+    HOOKS_OK=true
+    for hook in post-merge post-checkout; do
+        [[ -f "$HOOKS_DIR/$hook" && -x "$HOOKS_DIR/$hook" ]] || HOOKS_OK=false
+    done
+    if $HOOKS_OK && [[ "$CONFIGURED_HOOKS_PATH" == "$HOOKS_DIR" ]]; then
+        printf "${GREEN}[✓] auto-recovery hooks active (core.hooksPath -> %s)${RESET}\n" "$HOOKS_DIR"
+    elif $HOOKS_OK; then
+        printf "${RED}[✗] hooks installed but core.hooksPath is %s (expected %s)${RESET}\n" \
+            "${CONFIGURED_HOOKS_PATH:-unset}" "$HOOKS_DIR"
+        ALL_OK=false
     else
-        printf "${RED}[✗] sitecustomize hook MISSING or outdated${RESET}\n"
+        printf "${RED}[✗] auto-recovery hooks MISSING or not executable in %s${RESET}\n" "$HOOKS_DIR"
         ALL_OK=false
     fi
 
-    POST_MERGE_HOOK="$HERMES_AGENT_DIR/.git/hooks/post-merge"
-    if [[ -f "$POST_MERGE_HOOK" && -x "$POST_MERGE_HOOK" ]] \
-        && grep -q "Recovering Claude Code bypass" "$POST_MERGE_HOOK" 2>/dev/null; then
-        printf "${GREEN}[✓] auto-recovery hook present${RESET}\n"
-    elif [[ -d "$HERMES_AGENT_DIR/.git/hooks" ]]; then
-        printf "${RED}[✗] auto-recovery hook MISSING, stale, or not executable${RESET}\n"
-        ALL_OK=false
+    # Layer 2: the watchdog script the Hermes cron job runs (covers venv rebuild,
+    # which fires no git hook at all).
+    if [[ -f "$RESTORE_SCRIPT" ]]; then
+        printf "${GREEN}[✓] %s${RESET}\n" "$RESTORE_SCRIPT"
+        if command -v hermes >/dev/null 2>&1 \
+            && ! hermes cron list 2>/dev/null | grep -q "restore-claude-auth-loader"; then
+            printf "${YELLOW}[!] watchdog cron not registered — see README \"Layer 2\"${RESET}\n"
+        fi
     else
-        printf "${YELLOW}[!] hermes-agent git hooks directory not found; auto-recovery hook not checked${RESET}\n"
+        printf "${RED}[✗] MISSING: %s${RESET}\n" "$RESTORE_SCRIPT"
+        ALL_OK=false
     fi
 
     # ── Content drift check: installed patch must match this repo ───────
@@ -249,6 +288,52 @@ if [ -d "$GIT_HOOKS_DIR" ] && [ -n "$HOOK_SRC" ] && [ -f "$HOOK_SRC" ]; then
     cp "$HOOK_SRC" "$POST_MERGE_HOOK"
     chmod +x "$POST_MERGE_HOOK"
     printf "${GREEN}[✓] Installed auto-recovery hook (post-merge)${RESET}\n"
+fi
+
+# ── Install update safeguards ───────────────────────────────────────
+# `hermes update` wipes the loader from site-packages two ways, and each needs
+# its own defence (see README "Surviving hermes update"):
+#
+#   Layer 0  canonical loader copies under patches/, outside every repo — the
+#            source both recovery paths restore from.
+#   Layer 1  post-merge/post-checkout hooks reached via core.hooksPath. They
+#            must live OUTSIDE .git/hooks/, which the update's `git stash`
+#            step sweeps up before the hooks would fire.
+#   Layer 2  restore_loader.sh, run by a Hermes cron watchdog — the only layer
+#            that covers a venv rebuild, which fires no git hook at all.
+
+mkdir -p "$PATCHES_DIR" "$SCRIPTS_DIR" "$HOOKS_DIR"
+
+cp "$SCRIPT_DIR/$PTH_NAME" "$PATCHES_DIR/$PTH_NAME"
+cp "$SCRIPT_DIR/$BOOTSTRAP_NAME" "$PATCHES_DIR/$BOOTSTRAP_NAME"
+chmod 644 "$PATCHES_DIR/$PTH_NAME" "$PATCHES_DIR/$BOOTSTRAP_NAME"
+printf "${GREEN}[✓] Seeded canonical loader copies in %s/${RESET}\n" "$PATCHES_DIR"
+
+cp "$SCRIPT_DIR/restore_loader.sh" "$RESTORE_SCRIPT"
+chmod +x "$RESTORE_SCRIPT"
+printf "${GREEN}[✓] Installed watchdog script at %s${RESET}\n" "$RESTORE_SCRIPT"
+
+cp "$SCRIPT_DIR/post-merge.hook.sh" "$HOOKS_DIR/post-merge"
+cp "$SCRIPT_DIR/post-checkout.hook.sh" "$HOOKS_DIR/post-checkout"
+chmod +x "$HOOKS_DIR/post-merge" "$HOOKS_DIR/post-checkout"
+printf "${GREEN}[✓] Installed git hooks in %s${RESET}\n" "$HOOKS_DIR"
+
+CURRENT_HOOKS_PATH="$(git -C "$HERMES_AGENT_DIR" config --get core.hooksPath 2>/dev/null || true)"
+if [ -z "$CURRENT_HOOKS_PATH" ] || [ "$CURRENT_HOOKS_PATH" = "$HOOKS_DIR" ]; then
+    git -C "$HERMES_AGENT_DIR" config core.hooksPath "$HOOKS_DIR"
+    printf "${GREEN}[✓] core.hooksPath -> %s${RESET}\n" "$HOOKS_DIR"
+else
+    # Someone else owns core.hooksPath (another plugin, a dotfiles setup).
+    # Overwriting it would silently disable their hooks — report instead.
+    printf "${YELLOW}[!] core.hooksPath already set to %s — left as-is.${RESET}\n" "$CURRENT_HOOKS_PATH"
+    printf "${YELLOW}    Copy %s/post-{merge,checkout} there to keep auto-recovery.${RESET}\n" "$HOOKS_DIR"
+fi
+
+if command -v hermes >/dev/null 2>&1 \
+    && ! hermes cron list 2>/dev/null | grep -q "restore-claude-auth-loader"; then
+    printf "${YELLOW}[!] Watchdog cron not registered. To cover venv rebuilds, run:${RESET}\n"
+    printf "${YELLOW}    hermes cron create \"every 15m\" --name restore-claude-auth-loader \\\\${RESET}\n"
+    printf "${YELLOW}      --no-agent --script restore_loader.sh --deliver local${RESET}\n"
 fi
 
 # ── macOS Keychain mirror ───────────────────────────────────────────

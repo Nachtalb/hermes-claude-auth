@@ -65,7 +65,9 @@ Then run:
 After install, verify and report:
 - `./install.sh --check` passes.
 - `~/.hermes/patches/anthropic_billing_bypass.py` matches this repo.
-- The Hermes venv `sitecustomize.py` contains `# hermes-claude-auth managed`.
+- The Hermes venv site-packages holds both `hermes_claude_auth.pth` and
+  `_hermes_claude_auth_bootstrap.py` (the loader; a `sitecustomize.py` is only
+  present on legacy pre-`.pth` installs).
 - If `# hermes-antigravity managed` is also present, confirm the shared hook
   still contains Antigravity hooks for `hermes_cli.auth`,
   `hermes_cli.providers`, `hermes_cli.commands`, `cli`,
@@ -73,7 +75,10 @@ After install, verify and report:
   `hermes_cli.main`, `hermes_cli.model_switch`, and `api.config`.
 - Importing `agent.error_classifier` in the Hermes venv does not print a
   `ModuleNotFoundError` traceback for `anthropic_billing_bypass`.
-- `~/.hermes/hermes-agent/.git/hooks/post-merge` exists and is executable.
+- `git -C ~/.hermes/hermes-agent config core.hooksPath` prints
+  `~/.hermes/git-hooks`, and `post-merge` / `post-checkout` exist there and are
+  executable.
+- `hermes cron list` contains `restore-claude-auth-loader`.
 
 If Claude credentials are available, smoke-test:
 `hermes chat --provider anthropic -m claude-sonnet-4-6 -q "OK" -Q`
@@ -110,39 +115,53 @@ ways:
    **stashed** by the update's `git stash` step, so hooks there don't fire at
    the right time.
 2. **Venv rebuild** — the update provisions a fresh Python runtime, which
-   deletes `sitecustomize.py` outright. No git hook covers this.
+   deletes the loader outright. No git hook covers this.
 
-### Two-layer defense
+### Three-layer defense
+
+**Layer 0 — canonical loader copies (what the other layers restore *from*):**
+
+`install.sh` copies `hermes_claude_auth.pth` and
+`_hermes_claude_auth_bootstrap.py` into `$HERMES_HOME/patches/` (Windows:
+`%LOCALAPPDATA%\hermes\patches\`). That directory is outside every git repo and
+outside the venv, so neither `git stash` nor a venv rebuild can reach it.
 
 **Layer 1 — git hooks via `core.hooksPath` (outside the repo):**
 
+`install.sh` installs these automatically. Manual equivalent:
+
 ```bash
-# From inside your hermes-agent checkout:
-mkdir -p "$LOCALAPPDATA/hermes/git-hooks"
-cp post-merge.hook.sh "$LOCALAPPDATA/hermes/git-hooks/post-merge"
-cp post-checkout.hook.sh "$LOCALAPPDATA/hermes/git-hooks/post-checkout"
-chmod +x "$LOCALAPPDATA/hermes/git-hooks/post-"*
-git config core.hooksPath "$LOCALAPPDATA/hermes/git-hooks"
+# HERMES_HOME defaults to ~/.hermes (Windows: %LOCALAPPDATA%\hermes)
+mkdir -p "$HERMES_HOME/git-hooks"
+cp post-merge.hook.sh "$HERMES_HOME/git-hooks/post-merge"
+cp post-checkout.hook.sh "$HERMES_HOME/git-hooks/post-checkout"
+chmod +x "$HERMES_HOME/git-hooks/post-"*
+git -C "$HERMES_HOME/hermes-agent" config core.hooksPath "$HERMES_HOME/git-hooks"
 ```
 
 Because the hooks live *outside* `.git/hooks/`, the update's `git stash`
 can't touch them, and `core.hooksPath` makes git use them for every
-merge/checkout.
+merge/checkout. Setting `core.hooksPath` makes git ignore `.git/hooks/`
+entirely, so the hooks chain to the repo-local hook of the same name when one
+exists — another provider's recovery hook (e.g. Antigravity) keeps working.
 
 **Layer 2 — watchdog cron (covers venv rebuild):**
 
 ```bash
-# Hermes cron runs restore_loader.sh every 15m; it re-copies the loader
-# from $LOCALAPPDATA/hermes/patches/sitecustomize.py if it's missing.
+# install.sh deploys the script to $HERMES_HOME/scripts/; register the job once:
 hermes cron create "every 15m" --name restore-claude-auth-loader \
   --no-agent --script restore_loader.sh --deliver local
 ```
 
-The cron job only fires while the Hermes gateway is running — after an update,
-the loader is restored within ≤15 minutes of the gateway coming back up.
+`restore_loader.sh` re-copies whichever half of the loader is missing or stale
+from the Layer 0 copies. It prints a line only when it actually restored
+something — with `--no-agent`, empty stdout means the tick stays silent.
 
-Both layers are idempotent and never break the update. The canonical loader
-lives at `$LOCALAPPDATA/hermes/patches/sitecustomize.py` (outside any repo).
+The cron job only fires while the Hermes gateway is running — after an update,
+the loader is restored within ≤15 minutes of the gateway coming back up. A
+restored loader takes effect on the next gateway start.
+
+All three layers are idempotent and never break the update.
 
 > **Windows note:** hooks are POSIX shell scripts run under Git Bash (ships
 > with Git for Windows). The cron script uses `uname` to resolve paths and
@@ -220,12 +239,14 @@ upstream issue #6.
 
 ## After Hermes Update
 
-When you run `hermes update` (which does `git pull` + `pip install`), the
-`sitecustomize.py` inside the venv may be overwritten. The patch file survives.
+When you run `hermes update` (which does `git pull` + `pip install`), the loader
+inside the venv (`hermes_claude_auth.pth` + `_hermes_claude_auth_bootstrap.py`)
+may be wiped. The patch file survives.
 
-**Automatic recovery (default).** `install.sh` installs a git `post-merge` hook
-into `~/.hermes/hermes-agent/.git/hooks/`, so the moment `hermes update` runs its
-`git pull`, the hook detects the missing hook and re-runs recovery automatically.
+**Automatic recovery (default).** `install.sh` installs the `post-merge` /
+`post-checkout` hooks described above and points `core.hooksPath` at them, so
+the moment `hermes update` runs its `git pull`, the loader is restored from the
+Layer 0 copies automatically.
 If the Google Antigravity plugin is also installed, its coexistence
 `sitecustomize.py` (which already contains the Claude hook) is restored first and
 this installer leaves it untouched — the two patches never clobber each other.
@@ -247,7 +268,7 @@ newer copy back before a clean install silently reverts it. The shared
 `sitecustomize.py` is intentionally not compared (it legitimately differs when
 the Antigravity plugin's multi-hook version is installed).
 
-**Recover (only restores sitecustomize.py + patch):**
+**Recover (only restores the loader + patch):**
 ```bash
 cd ~/hermes-claude-auth
 git pull && ./install.sh --post-update
@@ -264,11 +285,15 @@ git pull && ./install.sh
 | File | Location | Survives? |
 |------|----------|:---:|
 | `anthropic_billing_bypass.py` | `~/.hermes/patches/` | ✅ Outside repo |
-| **`sitecustomize.py`** | venv `site-packages/` | ❌ Overwritten |
+| Canonical loader copies | `~/.hermes/patches/` | ✅ Outside repo |
+| Hooks + `restore_loader.sh` | `~/.hermes/{git-hooks,scripts}/` | ✅ Outside repo |
+| **`hermes_claude_auth.pth`** | venv `site-packages/` | ❌ Wiped by venv rebuild |
+| **`_hermes_claude_auth_bootstrap.py`** | venv `site-packages/` | ❌ Wiped by venv rebuild |
 | Claude credentials | `~/.claude/` | ✅ Managed by Claude CLI |
 | Auth token | `~/.hermes/auth.json` | ✅ Outside repo |
 
-Only `sitecustomize.py` needs recovery. `--post-update` does exactly that.
+Only the two loader files need recovery — that is exactly what the hooks, the
+cron watchdog, and `--post-update` restore.
 
 ## Compatibility
 - Tested with hermes-agent on Python 3.11+
@@ -426,7 +451,7 @@ Not merged:
 
 - **Auto-wait won't kick in / 429 reaches the user immediately**: the patch
   is disabled. Re-enable with `HERMES_RL_AUTOWAIT=1` (the default). It
-  requires the `sitecustomize.py` hook to be installed (run `./install.sh`
+  requires the `.pth` loader to be installed (run `./install.sh`
   and check with `./install.sh --check`).
 - **Auto-wait bails with "this is bigger than safety-cap" on a weekly limit**:
   you're on an older build (< v1.5.9). v1.5.9 added window-aware
