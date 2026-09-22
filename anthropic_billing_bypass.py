@@ -1935,8 +1935,12 @@ def _install_pool_select_hook() -> None:
 
     original_select = CredentialPool.select
 
-    def hooked_select(self: Any) -> Any:
-        entry = original_select(self)
+    def hooked_select(self: Any, *args: Any, **kwargs: Any) -> Any:
+        # Pass every argument through untouched: hermes-agent fb358d4379
+        # (2026-09-15) added a keyword-only ``model=`` parameter to
+        # CredentialPool.select(); a fixed ``(self)`` signature raised
+        # ``TypeError: unexpected keyword argument 'model'`` on every call.
+        entry = original_select(self, *args, **kwargs)
         if entry is not None and getattr(self, "provider", None) == "anthropic":
             uuid_val = getattr(entry, "account_uuid", None)
             if isinstance(uuid_val, str) and uuid_val:
