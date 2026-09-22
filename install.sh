@@ -165,6 +165,7 @@ fi
 mkdir -p "$PATCHES_DIR"
 cp "$SCRIPT_DIR/anthropic_billing_bypass.py" "$PATCHES_DIR/anthropic_billing_bypass.py"
 chmod 644 "$PATCHES_DIR/anthropic_billing_bypass.py"
+cp "$SCRIPT_DIR/model_allowlist.py" "$PATCHES_DIR/model_allowlist.py"
 printf "${GREEN}[✓] Copied patch to %s/${RESET}\n" "$PATCHES_DIR"
 
 # Clear any stale bytecode in the patches dir so the new file is imported fresh

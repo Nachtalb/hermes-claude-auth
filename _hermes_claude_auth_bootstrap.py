@@ -199,6 +199,15 @@ def _install_all_hooks() -> None:
         "hermes-claude-auth-errors",
     )
     _install_hook()
+    _make_import_hook("hermes_cli.model_switch", _patch_model_switch, "hermes-model-allowlist")
+
+
+def _patch_model_switch(module):  # type: ignore[no-untyped-def]
+    try:
+        import model_allowlist
+    except ImportError:
+        return
+    model_allowlist.apply_patches(module)
 
 
 try:
