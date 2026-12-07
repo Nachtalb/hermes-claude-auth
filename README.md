@@ -19,22 +19,22 @@ On 2026-04-04, Anthropic added server-side validation that rejects OAuth request
 ### Linux / macOS
 ```bash
 # Remote install (one-liner)
-curl -fsSL https://raw.githubusercontent.com/kristianvast/hermes-claude-auth/main/install-remote.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Nachtalb/hermes-claude-auth/custom/install-remote.sh | bash
 
 # Or clone manually
-git clone https://github.com/kristianvast/hermes-claude-auth.git
+git clone https://github.com/Nachtalb/hermes-claude-auth.git
 cd hermes-claude-auth
 ./install.sh
 ```
 
 ### Windows (PowerShell)
 ```powershell
-irm https://raw.githubusercontent.com/kristianvast/hermes-claude-auth/main/install-remote.ps1 | iex
+irm https://raw.githubusercontent.com/Nachtalb/hermes-claude-auth/custom/install-remote.ps1 | iex
 ```
 
 Or clone manually:
 ```powershell
-git clone https://github.com/kristianvast/hermes-claude-auth.git
+git clone https://github.com/Nachtalb/hermes-claude-auth.git
 cd hermes-claude-auth
 .\install.ps1
 ```
@@ -57,7 +57,7 @@ You are setting up hermes-claude-auth on this machine.
 Work from the persistent clone at ~/hermes-claude-auth. If it exists and is
 clean, run `git pull`; if it has local changes, do not overwrite them and
 report that pull was skipped. If it does not exist, run:
-`git clone https://github.com/kristianvast/hermes-claude-auth.git ~/hermes-claude-auth`
+`git clone https://github.com/Nachtalb/hermes-claude-auth.git ~/hermes-claude-auth`
 
 Then run:
 `cd ~/hermes-claude-auth && ./install.sh`

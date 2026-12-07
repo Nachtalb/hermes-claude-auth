@@ -3,12 +3,12 @@
 .SYNOPSIS
     One-line remote installer for hermes-claude-auth on Windows.
 .DESCRIPTION
-    Usage: irm https://raw.githubusercontent.com/kristianvast/hermes-claude-auth/main/install-remote.ps1 | iex
+    Usage: irm https://raw.githubusercontent.com/Nachtalb/hermes-claude-auth/custom/install-remote.ps1 | iex
 #>
 
 $ErrorActionPreference = 'Stop'
 
-$Repo    = 'https://github.com/kristianvast/hermes-claude-auth.git'
+$Repo    = 'https://github.com/Nachtalb/hermes-claude-auth.git'
 $TmpDir  = Join-Path ([System.IO.Path]::GetTempPath()) "hermes-claude-auth-$(Get-Random)"
 
 try {
