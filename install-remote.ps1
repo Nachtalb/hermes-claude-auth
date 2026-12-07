@@ -12,7 +12,7 @@ $Repo    = 'https://github.com/Nachtalb/hermes-claude-auth.git'
 $TmpDir  = Join-Path ([System.IO.Path]::GetTempPath()) "hermes-claude-auth-$(Get-Random)"
 
 try {
-    git clone --depth 1 $Repo $TmpDir 2>$null
+    git clone --quiet --depth 1 $Repo $TmpDir
     if ($LASTEXITCODE -ne 0) {
         Write-Host '[XX] git clone failed' -ForegroundColor Red
         exit 1
